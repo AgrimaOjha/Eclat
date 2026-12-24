@@ -128,6 +128,28 @@ describe("ÉCLAT — FFT Spectrum Cache", () => {
     expect(getDecodedAudio)
       .toHaveBeenCalledTimes(2);
   });
+  it("keeps separate File objects independent even with the same filename", async () => {
+  const fileA = makeFile("recording.wav");
+  const fileB = makeFile("recording.wav");
+
+  vi.mocked(getDecodedAudio)
+    .mockImplementation((file) => {
+      return Promise.resolve(
+        makeBuffer(file === fileA ? 440 : 880)
+      );
+    });
+
+  const [a, b] = await Promise.all([
+    getSpectrum(fileA),
+    getSpectrum(fileB),
+  ]);
+
+  expect(a.peakHz).toBeCloseTo(440, -1);
+  expect(b.peakHz).toBeCloseTo(880, -1);
+
+  expect(getDecodedAudio)
+    .toHaveBeenCalledTimes(2);
+});
 
   it("retries after spectrum analysis fails", async () => {
     const file = makeFile("retry-spectrum.wav");

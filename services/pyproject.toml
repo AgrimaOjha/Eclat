@@ -1,3 +1,4 @@
+
 [project]
 name = "api"
 version = "0.1.0"
@@ -9,6 +10,8 @@ dependencies = [
     "python-multipart>=0.0.33",
     "scipy>=1.17.1",
     "soundfile>=0.14.0",
+    "torch>=2.4.0",
+    "transformers>=4.51.3,<5",
 ]
 
 [dependency-groups]
@@ -17,6 +20,7 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.3",
 ]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
