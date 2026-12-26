@@ -1,26 +1,17 @@
-
 """
 ÉCLAT — Perceptual Audio Representation Engine
 
-Uses LAION CLAP to extract learned audio embeddings.
-
-The engine compares recordings in the model's
-learned audio representation space.
-
-It does NOT claim to calculate musical equivalence,
-melodic similarity, or human subjective perception.
+Delegates CLAP inference to the ÉCLAT Hugging Face ZeroGPU Space.
+The API service does not load PyTorch or Transformers.
 """
 
-import io
-from functools import lru_cache
-from threading import Lock
+import json
+import os
+import uuid
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
-import librosa
 import numpy as np
-import soundfile as sf
-import torch
-
-from transformers import ClapModel, ClapProcessor
 
 
 # --------------------------------------------------
@@ -28,56 +19,49 @@ from transformers import ClapModel, ClapProcessor
 # --------------------------------------------------
 
 MODEL_ID = "laion/clap-htsat-unfused"
-
 CLAP_SAMPLE_RATE = 48_000
-
 CHUNK_DURATION_SECONDS = 10
-
 MAX_DURATION_SECONDS = 30
 
-_model_lock = Lock()
+DEFAULT_SPACE_URL = (
+    "https://agriiii-eclat-perceptual-engine.hf.space"
+)
+
+
+def _space_url() -> str:
+    return os.getenv(
+        "ECLAT_CLAP_SPACE_URL",
+        DEFAULT_SPACE_URL,
+    ).rstrip("/")
+
+
+def _headers(content_type: str | None = None) -> dict:
+    headers = {}
+    if content_type:
+        headers["Content-Type"] = content_type
+
+    token = os.getenv("HF_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    return headers
+
+
+def _timeout() -> int:
+    return int(
+        os.getenv("ECLAT_CLAP_TIMEOUT_SECONDS", "180")
+    )
 
 
 # --------------------------------------------------
-# MODEL LOADING
-# --------------------------------------------------
-
-@lru_cache(maxsize=1)
-def load_clap_model():
-    """
-    Load the CLAP processor and model once.
-
-    Subsequent requests reuse the same model instance.
-    """
-
-    with _model_lock:
-
-        processor = ClapProcessor.from_pretrained(
-            MODEL_ID
-        )
-
-        model = ClapModel.from_pretrained(
-            MODEL_ID
-        )
-
-        model.eval()
-
-    return processor, model
-
-
-# --------------------------------------------------
-# SIMILARITY CALCULATION
+# SIMILARITY UTILITY
 # --------------------------------------------------
 
 def cosine_similarity(
     embedding_a: np.ndarray,
     embedding_b: np.ndarray,
 ) -> float:
-    """
-    Calculate cosine similarity between two embeddings.
-
-    Output range: -1 to 1.
-    """
+    """Calculate cosine similarity between two embeddings."""
 
     a = np.asarray(
         embedding_a,
@@ -120,171 +104,177 @@ def cosine_similarity(
 
 
 # --------------------------------------------------
-# AUDIO DECODING
-# --------------------------------------------------
-
-def decode_audio(
-    audio_bytes: bytes,
-) -> np.ndarray:
-    """
-    Decode uploaded WAV audio.
-
-    Processing:
-    1. Read audio from memory.
-    2. Validate duration.
-    3. Convert multichannel audio to mono.
-    4. Resample to 48 kHz.
-    """
-
-    audio, original_sr = sf.read(
-        io.BytesIO(audio_bytes),
-        dtype="float32",
-        always_2d=True,
-    )
-
-    if len(audio) == 0:
-        raise ValueError(
-            "The audio file is empty."
-        )
-
-    if original_sr <= 0:
-        raise ValueError(
-            "Invalid audio sample rate."
-        )
-
-    duration = len(audio) / original_sr
-
-    if duration > MAX_DURATION_SECONDS:
-        raise ValueError(
-            "Audio must be 30 seconds or shorter."
-        )
-
-    # Convert stereo/multichannel audio to mono.
-    mono = np.mean(
-        audio,
-        axis=1,
-    )
-
-    # Resample to CLAP's expected sample rate.
-    if original_sr != CLAP_SAMPLE_RATE:
-
-        mono = librosa.resample(
-            mono,
-            orig_sr=original_sr,
-            target_sr=CLAP_SAMPLE_RATE,
-        )
-
-    return np.asarray(
-        mono,
-        dtype=np.float32,
-    )
-
-
-# --------------------------------------------------
-# CHUNKING
+# CHUNKING UTILITY
 # --------------------------------------------------
 
 def split_audio_into_chunks(
     audio: np.ndarray,
 ) -> list[np.ndarray]:
-    """
-    Divide audio into non-overlapping 10-second chunks.
-
-    The final shorter chunk is retained.
-    """
+    """Split 48 kHz audio into non-overlapping 10-second chunks."""
 
     chunk_size = (
-        CLAP_SAMPLE_RATE
-        * CHUNK_DURATION_SECONDS
+        CLAP_SAMPLE_RATE * CHUNK_DURATION_SECONDS
     )
 
-    chunks = []
-
-    for start in range(
-        0,
-        len(audio),
-        chunk_size,
-    ):
-
-        chunk = audio[
-            start:start + chunk_size
-        ]
-
-        if len(chunk) > 0:
-            chunks.append(chunk)
-
-    return chunks
+    return [
+        audio[start:start + chunk_size]
+        for start in range(0, len(audio), chunk_size)
+        if len(audio[start:start + chunk_size]) > 0
+    ]
 
 
 # --------------------------------------------------
-# EMBEDDING EXTRACTION
+# HUGGING FACE SPACE COMMUNICATION
 # --------------------------------------------------
 
-def extract_audio_embedding(
-    audio: np.ndarray,
-) -> np.ndarray:
-    """
-    Extract a representative CLAP embedding.
+def _upload_audio(
+    audio_bytes: bytes,
+    filename: str,
+) -> str:
+    """Upload one WAV file to the Gradio Space."""
 
-    Every chunk is processed independently.
+    boundary = uuid.uuid4().hex
 
-    Chunk embeddings are averaged to create
-    one recording-level representation.
-    """
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="files"; '
+        f'filename="{filename}"\r\n'
+        "Content-Type: audio/wav\r\n\r\n"
+    ).encode("utf-8")
 
-    processor, model = load_clap_model()
+    body += audio_bytes
+    body += f"\r\n--{boundary}--\r\n".encode("utf-8")
 
-    chunks = split_audio_into_chunks(
-        audio
+    request = Request(
+        f"{_space_url()}/gradio_api/upload",
+        data=body,
+        headers=_headers(
+            f"multipart/form-data; boundary={boundary}"
+        ),
+        method="POST",
     )
 
-    if not chunks:
-        raise ValueError(
-            "No valid audio chunks were produced."
+    try:
+        with urlopen(request, timeout=_timeout()) as response:
+            paths = json.loads(response.read())
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            "Could not upload audio to the CLAP service."
+        ) from exc
+
+    if not isinstance(paths, list) or not paths:
+        raise RuntimeError(
+            "The CLAP service returned an invalid upload response."
         )
 
-    inputs = processor(
-        audios=chunks,
-        sampling_rate=CLAP_SAMPLE_RATE,
-        return_tensors="pt",
-        padding=True,
+    return paths[0]
+
+
+def _submit_comparison(
+    path_a: str,
+    path_b: str,
+) -> str:
+    """Submit uploaded audio paths to the Gradio comparison endpoint."""
+
+    payload = {
+        "audio_a": {
+            "path": path_a,
+            "meta": {"_type": "gradio.FileData"},
+        },
+        "audio_b": {
+            "path": path_b,
+            "meta": {"_type": "gradio.FileData"},
+        },
+    }
+
+    request = Request(
+        f"{_space_url()}/gradio_api/call/v2/compare_files",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=_headers("application/json"),
+        method="POST",
     )
 
-    with torch.inference_mode():
+    try:
+        with urlopen(request, timeout=_timeout()) as response:
+            result = json.loads(response.read())
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            "Could not submit the CLAP comparison."
+        ) from exc
 
-        chunk_embeddings = model.get_audio_features(
-            **inputs
+    event_id = result.get("event_id")
+
+    if not event_id:
+        raise RuntimeError(
+            "The CLAP service did not return an event ID."
         )
 
-    embeddings = (
-        chunk_embeddings
-        .detach()
-        .cpu()
-        .numpy()
+    return event_id
+
+
+def _fetch_comparison_result(event_id: str) -> dict:
+    """Read the SSE stream and extract its completed JSON result."""
+
+    request = Request(
+        f"{_space_url()}/gradio_api/call/compare_files/{event_id}",
+        headers=_headers(),
+        method="GET",
     )
 
-    # Aggregate chunk representations.
-    recording_embedding = np.mean(
-        embeddings,
-        axis=0,
-    )
+    try:
+        with urlopen(request, timeout=_timeout()) as response:
+            stream = response.read().decode("utf-8")
+    except (HTTPError, URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            "Could not retrieve the CLAP comparison result."
+        ) from exc
 
-    # Normalize the resulting recording vector.
-    norm = float(
-        np.linalg.norm(recording_embedding)
-    )
+    current_event = None
+    data_lines = []
 
-    if norm == 0:
-        raise ValueError(
-            "The model produced an empty embedding."
-        )
+    for line in stream.splitlines() + [""]:
+        if line.startswith("event:"):
+            current_event = line[len("event:"):].strip()
 
-    recording_embedding = (
-        recording_embedding / norm
-    )
+        elif line.startswith("data:"):
+            data_lines.append(
+                line[len("data:"):].strip()
+            )
 
-    return recording_embedding.astype(
-        np.float32
+        elif not line:
+            if current_event == "complete":
+                try:
+                    output = json.loads("\n".join(data_lines))
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(
+                        "The CLAP service returned invalid JSON."
+                    ) from exc
+
+                if isinstance(output, list) and len(output) == 1:
+                    output = output[0]
+
+                if not isinstance(output, dict):
+                    raise RuntimeError(
+                        "The CLAP service returned an unexpected result."
+                    )
+
+                if output.get("error"):
+                    raise RuntimeError(
+                        "CLAP analysis failed: " + str(output["error"])
+                    )
+
+                return output
+
+            if current_event == "error":
+                raise RuntimeError(
+                    "The CLAP service reported an inference error."
+                )
+
+            current_event = None
+            data_lines = []
+
+    raise RuntimeError(
+        "The CLAP service ended without a completed result."
     )
 
 
@@ -297,53 +287,22 @@ def compare_perceptual_audio(
     audio_b: bytes,
 ) -> dict:
     """
-    Compare two WAV recordings using CLAP embeddings.
+    Compare two WAV recordings using remote LAION CLAP inference.
     """
 
-    decoded_a = decode_audio(
-        audio_a
+    path_a = _upload_audio(
+        audio_a,
+        "track_a.wav",
     )
 
-    decoded_b = decode_audio(
-        audio_b
+    path_b = _upload_audio(
+        audio_b,
+        "track_b.wav",
     )
 
-    embedding_a = extract_audio_embedding(
-        decoded_a
+    event_id = _submit_comparison(
+        path_a,
+        path_b,
     )
 
-    embedding_b = extract_audio_embedding(
-        decoded_b
-    )
-
-    score = cosine_similarity(
-        embedding_a,
-        embedding_b,
-    )
-
-    return {
-        "model": MODEL_ID,
-
-        "metric": "cosine_similarity",
-
-        "similarity": round(
-            score,
-            6,
-        ),
-
-        "embedding_dimensions": int(
-            embedding_a.shape[0]
-        ),
-
-        "method": (
-            "Mean-pooled CLAP audio embeddings "
-            "with cosine similarity."
-        ),
-
-        "interpretation": (
-            "This is a similarity score in CLAP's "
-            "learned audio representation space. "
-            "It is not a calibrated percentage or "
-            "a measure of musical equivalence."
-        ),
-    }
+    return _fetch_comparison_result(event_id)
