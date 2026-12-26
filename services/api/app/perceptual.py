@@ -1,3 +1,4 @@
+
 """
 ÉCLAT — Perceptual Audio Representation Engine
 
@@ -37,10 +38,12 @@ def _space_url() -> str:
 
 def _headers(content_type: str | None = None) -> dict:
     headers = {}
+
     if content_type:
         headers["Content-Type"] = content_type
 
     token = os.getenv("HF_TOKEN")
+
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
@@ -224,6 +227,7 @@ def _fetch_comparison_result(event_id: str) -> dict:
     try:
         with urlopen(request, timeout=_timeout()) as response:
             stream = response.read().decode("utf-8")
+
     except (HTTPError, URLError, TimeoutError) as exc:
         raise RuntimeError(
             "Could not retrieve the CLAP comparison result."
@@ -233,6 +237,7 @@ def _fetch_comparison_result(event_id: str) -> dict:
     data_lines = []
 
     for line in stream.splitlines() + [""]:
+
         if line.startswith("event:"):
             current_event = line[len("event:"):].strip()
 
@@ -242,9 +247,14 @@ def _fetch_comparison_result(event_id: str) -> dict:
             )
 
         elif not line:
+
             if current_event == "complete":
+
                 try:
-                    output = json.loads("\n".join(data_lines))
+                    output = json.loads(
+                        "\n".join(data_lines)
+                    )
+
                 except json.JSONDecodeError as exc:
                     raise RuntimeError(
                         "The CLAP service returned invalid JSON."
@@ -260,14 +270,19 @@ def _fetch_comparison_result(event_id: str) -> dict:
 
                 if output.get("error"):
                     raise RuntimeError(
-                        "CLAP analysis failed: " + str(output["error"])
+                        "CLAP analysis failed: "
+                        + str(output["error"])
                     )
 
                 return output
 
             if current_event == "error":
+
+                error_message = "\n".join(data_lines)
+
                 raise RuntimeError(
-                    "The CLAP service reported an inference error."
+                    "The CLAP service reported an inference error: "
+                    + error_message
                 )
 
             current_event = None
