@@ -25,6 +25,20 @@ import type {
   BackendComparisonResponse,
 } from "./BackendAcousticReport";
 
+type PerceptualComparisonResponse = {
+  status: "success";
+  filenames: {
+    track_a: string;
+    track_b: string;
+  };
+  result: {
+    model: string;
+    metric: string;
+    similarity: number;
+    embedding_dimensions: number;
+  };
+};
+
 import styles from "./page.module.css";
 
 // =====================================
@@ -50,7 +64,11 @@ type DiscoveryTab =
   | "overview"
   | "frequency"
   | "levels"
-  | "features";
+  | "features"
+  | "perceptual";
+
+
+
 
 // =====================================
 // CONFIGURATION
@@ -83,6 +101,11 @@ const tabs: {
     label: "Features",
     number: "04",
   },
+  {
+  id: "perceptual",
+  label: "Perceptual",
+  number: "05",
+},
 ];
 
 // =====================================
@@ -116,10 +139,14 @@ export default function SpectrumComparison({
   fileA,
   fileB,
   backendReport,
+  perceptualReport,
+  perceptualError,
 }: {
   fileA: File;
   fileB: File;
   backendReport: BackendComparisonResponse;
+  perceptualReport: PerceptualComparisonResponse | null;
+  perceptualError: string | null;
 }) {
   // -------------------------------------
   // ACTIVE TAB
@@ -300,7 +327,7 @@ export default function SpectrumComparison({
         <h3>Inside the sound.</h3>
 
         <p className={styles.compareSpectrumDescription}>
-          One experiment. Four acoustic
+          One experiment. Five analytical
           perspectives. Explore the measurements
           that make each recording unique.
         </p>
@@ -679,9 +706,9 @@ export default function SpectrumComparison({
                         styles.discoveryHint
                       }
                     >
-                      Switch to Frequency, Levels,
-                      or Features for additional
-                      visualizations and measurements.
+                      Explore Frequency, Levels,
+                      Features, and Perceptual for
+                      additional analytical perspectives.
                     </p>
                   </div>
                 )}
@@ -1015,6 +1042,111 @@ export default function SpectrumComparison({
                 fileA={fileA}
                 fileB={fileB}
               />
+            )}
+
+          {/* =====================================
+              PERCEPTUAL INTELLIGENCE TAB
+          ===================================== */}
+
+          {tab.id === "perceptual" &&
+            activeTab === "perceptual" && (
+              <div className={styles.discoveryOverview}>
+                <div className={styles.discoveryIntro}>
+                  <span className={styles.discoveryEyebrow}>
+                    MACHINE LEARNING · CLAP
+                  </span>
+
+                  <h4>
+                    Beyond the waveform.
+                    <br />
+                    Into perception.
+                  </h4>
+
+                  <p>
+                    Compare the recordings using learned
+                    audio embeddings rather than frequency
+                    measurements alone.
+                  </p>
+                </div>
+
+                {perceptualError ? (
+                  <p
+                    role="alert"
+                    className={styles.spectrumError}
+                  >
+                    Perceptual analysis failed: {perceptualError}
+                  </p>
+                ) : !perceptualReport ? (
+                  <p
+                    role="status"
+                    className={styles.compareSpectrumLoading}
+                  >
+                    Computing perceptual similarity…
+                  </p>
+                ) : (
+                  <>
+                    <div className={styles.similaritySection}>
+                      <div className={styles.similarityHeader}>
+                        <span>PERCEPTUAL SIMILARITY</span>
+                        <span>
+                          {perceptualReport.result.metric.replace(
+                            "_",
+                            " "
+                          )}
+                        </span>
+                      </div>
+
+                      <div className={styles.similarityScoreRow}>
+                        <div>
+                          <p className={styles.similarityEyebrow}>
+                            COSINE SIMILARITY SCORE
+                          </p>
+
+                          <h3 className={styles.similarityScore}>
+                            {perceptualReport.result.similarity.toFixed(4)}
+                          </h3>
+                        </div>
+
+                        <span className={styles.similarityLevel}>
+                          CLAP
+                        </span>
+                      </div>
+
+                      <p className={styles.similarityExplanation}>
+                        This score measures the alignment between
+                        the learned audio representations of the
+                        two recordings. It is not a percentage.
+                      </p>
+
+                      <p className={styles.similarityDisclaimer}>
+                        Higher cosine similarity indicates more
+                        closely aligned embeddings. It does not
+                        guarantee that two recordings sound
+                        identical or share musical identity.
+                      </p>
+                    </div>
+
+                    <div className={styles.discoveryMetricGrid}>
+                      <div className={styles.discoveryMetric}>
+                        <span>MODEL</span>
+                        <strong>{perceptualReport.result.model}</strong>
+                      </div>
+
+                      <div className={styles.discoveryMetric}>
+                        <span>EMBEDDING DIMENSIONS</span>
+                        <strong>
+                          {perceptualReport.result.embedding_dimensions}
+                        </strong>
+                      </div>
+
+                      <div className={styles.discoveryMetric}>
+                        <span>SIMILARITY METRIC</span>
+                        <strong>Cosine similarity</strong>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
         </div>
       ))}

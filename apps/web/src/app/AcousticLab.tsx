@@ -26,7 +26,19 @@ import styles from "./page.module.css";
 // =====================================
 
 const MAX_BYTES = 10 * 1024 * 1024;
-
+type PerceptualComparisonResponse = {
+  status: "success";
+  filenames: {
+    track_a: string;
+    track_b: string;
+  };
+  result: {
+    model: string;
+    metric: string;
+    similarity: number;
+    embedding_dimensions: number;
+  };
+};
 // =====================================
 // AUDIO UPLOAD SLOT
 // =====================================
@@ -144,6 +156,11 @@ export default function AcousticLab() {
 
   const [loading, setLoading] =
     useState(false);
+  const [perceptualResult, setPerceptualResult] =
+  useState<PerceptualComparisonResponse | null>(null);
+
+  const [perceptualError, setPerceptualError] =
+  useState<string | null>(null);
 
   // -------------------------------------
   // RESULTS REF
@@ -169,6 +186,8 @@ export default function AcousticLab() {
     // Results belong to the previous pair.
     setResult(null);
     setError(null);
+    setPerceptualResult(null);
+    setPerceptualError(null);
     setScrollToResults(false);
   }
 
@@ -177,6 +196,8 @@ export default function AcousticLab() {
 
     setResult(null);
     setError(null);
+    setPerceptualResult(null);
+    setPerceptualError(null);
     setScrollToResults(false);
   }
 
@@ -258,68 +279,130 @@ export default function AcousticLab() {
       }
     }
 
+  
     // -------------------------------------
-    // BUILD MULTIPART REQUEST
+    // BUILD SEPARATE MULTIPART REQUESTS
     // -------------------------------------
 
-    const form = new FormData();
+    const acousticForm = new FormData();
+    acousticForm.append("file_a", fileA);
+    acousticForm.append("file_b", fileB);
 
-    form.append("file_a", fileA);
-    form.append("file_b", fileB);
+    const perceptualForm = new FormData();
+    perceptualForm.append("file_a", fileA);
+    perceptualForm.append("file_b", fileB);
 
     setLoading(true);
 
     try {
-      const response = await fetch(
-        "/api/compare",
-        {
-          method: "POST",
-          body: form,
-        }
-      );
+      const [acousticOutcome, perceptualOutcome] =
+        await Promise.allSettled([
+          // ACOUSTIC ANALYSIS
+          (async () => {
+            const response = await fetch(
+              "/api/compare",
+              {
+                method: "POST",
+                body: acousticForm,
+              }
+            );
 
-      const data: unknown =
-        await response.json();
+            const data: unknown = await response.json();
 
-      if (!response.ok) {
-        let message =
-          "Analysis failed. Please check the recordings.";
+            if (!response.ok) {
+              throw new Error(
+                typeof data === "object" &&
+                data !== null &&
+                "detail" in data &&
+                typeof data.detail === "string"
+                  ? data.detail
+                  : "Acoustic analysis failed."
+              );
+            }
 
-        if (
-          typeof data === "object" &&
-          data !== null &&
-          "detail" in data &&
-          typeof data.detail === "string"
-        ) {
-          message = data.detail;
-        }
+            const comparison =
+              data as BackendComparisonResponse;
 
-        throw new Error(message);
-      }
+            if (
+              comparison.status !== "success" ||
+              !comparison.result ||
+              !comparison.filenames
+            ) {
+              throw new Error(
+                "Unexpected acoustic response."
+              );
+            }
 
-      // API response follows the existing
-      // FastAPI comparison contract.
-      const comparison =
-        data as BackendComparisonResponse;
+            return comparison;
+          })(),
 
-      if (
-        comparison.status !== "success" ||
-        !comparison.result ||
-        !comparison.filenames
-      ) {
-        throw new Error(
-          "The acoustic engine returned an unexpected response."
+          // CLAP PERCEPTUAL ANALYSIS
+          (async () => {
+            const response = await fetch(
+              "/api/perceptual-compare",
+              {
+                method: "POST",
+                body: perceptualForm,
+              }
+            );
+
+            const data: unknown = await response.json();
+
+            if (!response.ok) {
+              throw new Error(
+                typeof data === "object" &&
+                data !== null &&
+                "detail" in data &&
+                typeof data.detail === "string"
+                  ? data.detail
+                  : "Perceptual analysis failed."
+              );
+            }
+
+            const comparison =
+              data as PerceptualComparisonResponse;
+
+            if (
+              comparison.status !== "success" ||
+              !comparison.result ||
+              typeof comparison.result.similarity !== "number" ||
+              !comparison.filenames
+            ) {
+              throw new Error(
+                "Unexpected perceptual response."
+              );
+            }
+
+            return comparison;
+          })(),
+        ]);
+
+      // HANDLE ACOUSTIC RESULT
+
+      if (acousticOutcome.status === "fulfilled") {
+        setResult(acousticOutcome.value);
+        setScrollToResults(true);
+      } else {
+        setError(
+          acousticOutcome.reason instanceof Error
+            ? acousticOutcome.reason.message
+            : "Acoustic analysis failed."
         );
       }
 
-      setResult(comparison);
-      setScrollToResults(true);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Something unexpected happened."
-      );
+      // HANDLE CLAP RESULT INDEPENDENTLY
+
+      if (perceptualOutcome.status === "fulfilled") {
+        setPerceptualResult(perceptualOutcome.value);
+        setPerceptualError(null);
+      } else {
+        setPerceptualResult(null);
+        setPerceptualError(
+          perceptualOutcome.reason instanceof Error
+            ? perceptualOutcome.reason.message
+            : "Perceptual analysis failed."
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -501,7 +584,10 @@ export default function AcousticLab() {
 
             <SpectrumComparison
               fileA={fileA}
-              fileB={fileB} backendReport={result}
+              fileB={fileB}
+              backendReport={result}
+              perceptualReport={perceptualResult}
+              perceptualError={perceptualError}
             />
           </section>
         )}
